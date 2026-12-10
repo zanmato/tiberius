@@ -136,9 +136,13 @@ optional = true
 version = "2"
 optional = true
 
+# Without default features, so the crypto provider is the one a `rustls*`
+# feature picks rather than always aws-lc-rs.
 [dependencies.tokio-rustls]
 version = "0.26.4"
 optional = true
+default-features = false
+features = ["logging", "tls12"]
 
 [dependencies.rustls-native-certs]
 version = "0.8"
@@ -248,7 +252,15 @@ sql-browser-tokio = ["tokio", "tokio-util"]
 sql-browser-smol = ["async-io", "async-net", "futures-lite"]
 integrated-auth-gssapi = ["libgssapi"]
 bigdecimal = ["bigdecimal_"]
-rustls = ["tokio-rustls", "tokio-util", "rustls-native-certs", "rustls-webpki", "rustls-pki-types"]
+# The rustls backend with aws-lc-rs as the crypto provider when the
+# application installs none (`CryptoProvider::install_default`).
+rustls = ["rustls-no-provider", "tokio-rustls/aws_lc_rs"]
+# The rustls backend with ring as the crypto provider when the application
+# installs none, for applications that build rustls on ring alone.
+rustls-ring = ["rustls-no-provider", "tokio-rustls/ring"]
+# The rustls backend without a crypto provider of its own: the application
+# must install one with `CryptoProvider::install_default` before connecting.
+rustls-no-provider = ["tokio-rustls", "tokio-util", "rustls-native-certs", "rustls-webpki", "rustls-pki-types"]
 # Bundle a compiled-in snapshot of Mozilla's root CA store, selectable via
 # `Config::trust_webpki_roots()` (rustls only). Implies `rustls`; the bundled
 # roots are a pinned snapshot that goes stale without dependency updates.

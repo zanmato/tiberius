@@ -1,5 +1,13 @@
 # Changes
 
+## Unreleased
+
+- feat: `rustls-ring` uses rustls with ring as the crypto provider when the
+  application installs none, and `rustls-no-provider` builds in no provider and
+  uses the one the application installs. Neither builds aws-lc-rs, which
+  `tokio-rustls`' default features used to pull in for every rustls build.
+  `rustls` keeps aws-lc-rs as its fallback, as before.
+
 ## Version 0.13.0
 
 - feat: TLS trust configuration is revamped around two orthogonal axes plus a
