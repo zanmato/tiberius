@@ -21,7 +21,7 @@ use tokio_rustls::{
             danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
             WantsClientCert,
         },
-        crypto::{aws_lc_rs, CryptoProvider},
+        crypto::CryptoProvider,
         pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer, ServerName, UnixTime},
         ClientConfig, ConfigBuilder, DigitallySignedStruct, Error as RustlsError, RootCertStore,
         SignatureScheme,
@@ -168,7 +168,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> TlsStream<S> {
     pub(super) async fn new(config: &Config, stream: S) -> crate::Result<Self> {
         event!(Level::DEBUG, "Performing a TLS handshake");
 
-        let provider = resolve_crypto_provider(CryptoProvider::get_default().cloned());
+        let provider = resolve_crypto_provider(CryptoProvider::get_default().cloned())?;
 
         // Negotiate the best available protocol version (TLS 1.2 or 1.3), the
         // same policy as upstream's previous `with_safe_defaults()`.
@@ -266,25 +266,53 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> AsyncWrite for TlsStream<S> {
 }
 
 /// Resolve the rustls `CryptoProvider`: honour a process-installed default
-/// (`CryptoProvider::install_default`) if present, otherwise fall back to
-/// aws-lc-rs.
-fn resolve_crypto_provider(installed: Option<Arc<CryptoProvider>>) -> Arc<CryptoProvider> {
-    match installed {
+/// (`CryptoProvider::install_default`) if present, otherwise fall back to the
+/// provider the enabled `rustls*` feature builds in.
+fn resolve_crypto_provider(
+    installed: Option<Arc<CryptoProvider>>,
+) -> crate::Result<Arc<CryptoProvider>> {
+    if let Some(provider) = installed {
+        event!(
+            Level::DEBUG,
+            "Using process-installed rustls CryptoProvider"
+        );
+        return Ok(provider);
+    }
+    match built_in_crypto_provider() {
         Some(provider) => {
             event!(
                 Level::DEBUG,
-                "Using process-installed rustls CryptoProvider"
+                "No process-installed CryptoProvider; using the one built in"
             );
-            provider
+            Ok(Arc::new(provider))
         }
-        None => {
-            event!(
-                Level::DEBUG,
-                "No process-installed CryptoProvider; using the aws-lc-rs default"
-            );
-            Arc::new(aws_lc_rs::default_provider())
-        }
+        None => Err(crate::Error::Tls(
+            "no rustls CryptoProvider: install one with `CryptoProvider::install_default`, \
+             or enable the `rustls` or `rustls-ring` feature"
+                .into(),
+        )),
     }
+}
+
+/// The provider `rustls` (aws-lc-rs) or `rustls-ring` (ring) builds in.
+/// aws-lc-rs wins when both are enabled, as it was the only one before.
+#[cfg(feature = "rustls")]
+fn built_in_crypto_provider() -> Option<CryptoProvider> {
+    Some(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider())
+}
+
+// rustls deprecates ring's provider for lacking post-quantum key exchange.
+// Applications that build rustls on ring alone pick it knowing that, and
+// those that want post-quantum key exchange use `rustls`.
+#[cfg(all(feature = "rustls-ring", not(feature = "rustls")))]
+#[allow(deprecated)]
+fn built_in_crypto_provider() -> Option<CryptoProvider> {
+    Some(tokio_rustls::rustls::crypto::ring::default_provider())
+}
+
+#[cfg(not(any(feature = "rustls", feature = "rustls-ring")))]
+fn built_in_crypto_provider() -> Option<CryptoProvider> {
+    None
 }
 
 /// Load the OS trust store's certificates into `roots`, returning
@@ -499,10 +527,16 @@ mod tests {
         }
     }
 
+    #[cfg(any(feature = "rustls", feature = "rustls-ring"))]
+    fn test_provider() -> CryptoProvider {
+        built_in_crypto_provider().expect("`rustls` and `rustls-ring` build one in")
+    }
+
     #[test]
+    #[cfg(any(feature = "rustls", feature = "rustls-ring"))]
     fn resolve_crypto_provider_honours_installed() {
-        let installed = Arc::new(aws_lc_rs::default_provider());
-        let got = resolve_crypto_provider(Some(installed.clone()));
+        let installed = Arc::new(test_provider());
+        let got = resolve_crypto_provider(Some(installed.clone())).unwrap();
         assert!(
             Arc::ptr_eq(&got, &installed),
             "an installed CryptoProvider must be used as-is"
@@ -510,12 +544,32 @@ mod tests {
     }
 
     #[test]
-    fn resolve_crypto_provider_falls_back_to_aws_lc_rs() {
-        let got = resolve_crypto_provider(None);
+    #[cfg(any(feature = "rustls", feature = "rustls-ring"))]
+    fn resolve_crypto_provider_falls_back_to_the_built_in_one() {
+        let got = resolve_crypto_provider(None).unwrap();
         assert!(
             !got.cipher_suites.is_empty(),
-            "the aws-lc-rs fallback must provide cipher suites"
+            "the built-in fallback must provide cipher suites"
         );
+    }
+
+    #[test]
+    #[cfg(all(feature = "rustls-ring", not(feature = "rustls")))]
+    #[allow(deprecated)]
+    fn rustls_ring_falls_back_to_ring() {
+        let got = resolve_crypto_provider(None).unwrap();
+        let ring = tokio_rustls::rustls::crypto::ring::default_provider();
+        assert_eq!(
+            format!("{:?}", got.cipher_suites),
+            format!("{:?}", ring.cipher_suites)
+        );
+    }
+
+    #[test]
+    #[cfg(not(any(feature = "rustls", feature = "rustls-ring")))]
+    fn without_a_provider_the_handshake_asks_for_one() {
+        let error = resolve_crypto_provider(None).unwrap_err();
+        assert!(error.to_string().contains("install_default"), "{error}");
     }
 
     #[test]
@@ -917,6 +971,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(any(feature = "rustls", feature = "rustls-ring"))]
     fn default_verifier_rejects_untrusted_certificate() {
         // Security-preserving invariant: with no explicit opt-in, a *well-formed*
         // certificate that does not chain to a trusted root MUST be rejected with
@@ -938,7 +993,7 @@ mod tests {
         // deliberately absent, so `leaf` cannot chain to anything trusted.
         roots.add(leaf.clone()).unwrap();
 
-        let provider = Arc::new(aws_lc_rs::default_provider());
+        let provider = Arc::new(test_provider());
         let verifier = tokio_rustls::rustls::client::WebPkiServerVerifier::builder_with_provider(
             Arc::new(roots),
             provider,

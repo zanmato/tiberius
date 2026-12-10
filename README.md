@@ -38,7 +38,9 @@ A native Microsoft SQL Server (TDS) client for Rust.
 |--------------------------|----------------------------------------------------------------------------------------------------------------------------------|------------|
 | `tds73`                  | Support for new date and time types in TDS version 7.3. Disable if using version 7.2.                                            | `enabled`  |
 | `native-tls`             | Use operating system's TLS libraries for traffic encryption.                                                                     | `enabled`  |
-| `rustls`                 | Use the builtin TLS implementation from rustls instead of linking to the operating system implementation for traffic encryption. | `disabled` |
+| `rustls`                 | Use the builtin TLS implementation from rustls instead of linking to the operating system implementation for traffic encryption, with aws-lc-rs as its crypto provider unless the application installs one. | `disabled` |
+| `rustls-ring`            | Like `rustls`, with ring as the crypto provider unless the application installs one, so aws-lc-rs is not built.                 | `disabled` |
+| `rustls-no-provider`     | Like `rustls`, without a crypto provider of its own. The application installs one with `CryptoProvider::install_default`.      | `disabled` |
 | `vendored-openssl`       | Statically link against OpenSSL instead of dynamically linking to the operating system implementation for traffic encryption.    | `disabled` |
 | `chrono`                 | Read and write date and time values using `chrono`'s types. (for greenfield, using time instead of chrono is recommended)        | `disabled` |
 | `time`                   | Read and write date and time values using `time` crate types.                                                                    | `disabled` |
